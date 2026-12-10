@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qemu-test"
+version = "0.1.0"
+requires-python = ">=3.11"
+description = "Podman and QEMU guest test helpers"
+
+[project.scripts]
+qemu-test = "qemu_test.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["qemu_test"]
+namespaces = false
