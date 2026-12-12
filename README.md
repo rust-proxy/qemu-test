@@ -53,7 +53,7 @@ The example virtual disk size is `64G`. When planning physical disk space, also 
 
 On a Linux engine, use the account that runs Podman to check `uname -m` and `test -r /dev/kvm && test -w /dev/kvm`. The NAT-based installation containers below also need access to `/dev/net/tun` and the `NET_ADMIN` capability. Hardware virtualization must be enabled in firmware; if the engine itself is a VM, the outer host must also expose virtualization extensions to it. The engine for Windows x64 also requires Python 3.11+ and a data directory readable and writable by both the controller and the engine (`/srv/qa` in the examples).
 
-On Windows 11, Hyper-V Podman is preferred, followed by WSL Podman. If a machine already exists, check the engine first with `podman machine list` and `podman system connection list`. Run the new Hyper-V example below in an elevated PowerShell window with Hyper-V enabled; adjust CPU, memory, and the shared directory for your host.
+If a machine already exists, check the engine first with `podman machine list` and `podman system connection list`. Run the new Hyper-V example below in an elevated PowerShell window with Hyper-V enabled; adjust CPU, memory, and the shared directory for your host.
 
 ```powershell
 $env:CONTAINERS_MACHINE_PROVIDER = 'hyperv'
@@ -192,7 +192,7 @@ architecture = "x86_64"
 
 The SSH account must be able to execute the command in `shutdown_command` non-interactively. Once configured, `stop` and `run --shutdown` wait for the engine to confirm that the container exited with exit code 0, and fail if it times out after 150 seconds. When omitted, Podman stop is used instead.
 
-When a Windows controller automatically selects a local Podman machine, it prefers Hyper-V first, then WSL. An explicitly specified machine, engine, or container connection takes precedence.
+An explicitly specified machine, engine, or container connection takes precedence.
 
 The CLI `run` command saves the program result to `result.json`. Python calls return the result for the caller to save. Both write `session.json`; `run --shutdown` explicitly stops an attached guest, whereas `windows-overlay` shuts down automatically after the run completes. Shutting down the outer engine must be performed separately as authorized by the user.
 

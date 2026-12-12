@@ -53,7 +53,7 @@ macOS 和 ARM64 默认将报告写入 `runs/`。所有目标均可通过 `--resu
 
 在 Linux 引擎上用运行 Podman 的账户检查 `uname -m` 和 `test -r /dev/kvm && test -w /dev/kvm`。下面使用 NAT 的安装容器还要能访问 `/dev/net/tun`，并获得 `NET_ADMIN`。硬件虚拟化需在固件中启用；引擎自身是虚拟机时，外层还要向它暴露虚拟化扩展。Windows x64 的引擎还需要 Python 3.11+，以及一个控制端与引擎都能读写的数据目录（示例为 `/srv/qa`）。
 
-Windows 11 优先使用 Hyper-V Podman，其次使用 WSL Podman。已有 machine 时先用 `podman machine list` 和 `podman system connection list` 核对引擎。新建 Hyper-V 示例在已启用 Hyper-V 的管理员 PowerShell 中运行，CPU、内存及共享目录可按本机调整。
+已有 machine 时先用 `podman machine list` 和 `podman system connection list` 核对引擎。新建 Hyper-V 示例在已启用 Hyper-V 的管理员 PowerShell 中运行，CPU、内存及共享目录可按本机调整。
 
 ```powershell
 $env:CONTAINERS_MACHINE_PROVIDER = 'hyperv'
@@ -190,7 +190,7 @@ architecture = "x86_64"
 
 SSH 账号需能无交互执行 `shutdown_command` 中的命令。配置后，`stop` 和 `run --shutdown` 等待引擎确认容器退出且退出码为 0；等待 150 秒超时会报错。省略时沿用 Podman stop。
 
-Windows 控制端自动选择本地 Podman machine 时优先 Hyper-V，其次为 WSL。显式指定的 machine、engine 或容器连接优先。
+显式指定的 machine、engine 或容器连接优先。
 
 CLI 的 `run` 保存程序结果 `result.json`。Python 调用返回结果，由消费方保存。两者都写入 `session.json`；`run --shutdown` 用于显式停止附着来宾，而 `windows-overlay` 会在运行结束后自动关机。关闭外层引擎需按用户授权单独操作。
 
