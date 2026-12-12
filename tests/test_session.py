@@ -1,6 +1,7 @@
 import json
 
 import pytest
+
 from qemu_test import open_guest, profile
 from qemu_test.cli import main
 

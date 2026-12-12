@@ -1,4 +1,12 @@
 __pycache__/
+.venv/
+.pytest_cache/
+/pytest-of-*/
 .ruff_cache/
 *.egg-info/
 build/
+/dist/
+/runs/
+/guests.toml
+*.qcow2
+*.iso

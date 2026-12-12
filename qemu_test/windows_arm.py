@@ -1,3 +1,5 @@
+"""Install and verify a Windows ARM64 baseline, or boot a private copy."""
+
 import json
 import subprocess
 import time
@@ -80,12 +82,7 @@ def run_arm(
                     "exec", "-i", helper, "sh", "-ec", 'cat > "$1"', "qa", dest, stdin=f
                 )
 
-        shell(
-            'truncate -s 192M /qa/report.img; mformat -F -v "$2" -i /qa/report.img ::;'
-            ' echo "$1" >/qa/run.id; mcopy -i /qa/report.img /qa/run.id ::run.id',
-            token,
-            label,
-        )
+        payload = []
         if install:
             shell("mkdir /storage/oem")
             for name, path in oem.items():
@@ -97,61 +94,20 @@ def run_arm(
             for name, path in files.items():
                 if path:
                     upload(path, f"/qa/{name}")
-                    shell('mcopy -i /qa/report.img "/qa/$1" "::$1"', name)
+                    payload.append(name)
 
+        shell("truncate -s 192M /qa/report.img")
+        _prepare_report_disk(shell, token, label, payload)
         arch = output("info", "--format", "{{.Host.Arch}}")
         evidence["engine_arch"] = arch
         evidence["image_id"] = output("image", "inspect", "--format", "{{.Id}}", IMAGE)
-        kvm = (
-            ["--device", "/dev/kvm"]
-            if arch in {"arm64", "aarch64"}
-            else ["-e", "KVM=N"]
-        )
-        boot = [
-            "run",
-            "-d",
-            "--name",
-            vm,
-            "--network",
-            "none",
-            *mounts,
-            *kvm,
-            "-e",
-            "VERSION=11e",
-            "-e",
-            "NETWORK=N",
-            "-e",
-            "WEB=N",
-            "-e",
-            "SHUTDOWN=N",
-            "-e",
-            "RAM_SIZE=3456M",
-            "-e",
-            "RAM_MINIMUM=3456M",
-            "-e",
-            "CPU_CORES=3",
-            "-e",
-            "DISK_SIZE=64G",
-            "-e",
-            "DISK_FMT=qcow2",
-            "-e",
-            "ALLOCATE=N",
-        ]
+        boot = _boot_command(vm, mounts, arch)
         phases = ("install", "verify") if install else ("test", *reboots)
         for phase in phases:
             run_id = token
             if phase in reboots:
                 run_id += "-" + phase
-                # Keep the guest disk and its installed driver for this boot.
-                # Reformat the transport so a stale guest result cannot pass.
-                shell(
-                    'mformat -F -v "$2" -i /qa/report.img ::;'
-                    ' echo "$1" >/qa/run.id; mcopy -i /qa/report.img /qa/run.id ::',
-                    run_id,
-                    label,
-                )
-                for name in reboots[phase]:
-                    shell('mcopy -i /qa/report.img "/qa/$1" "::$1"', name)
+                _prepare_report_disk(shell, run_id, label, reboots[phase])
             # The unattended answer file selects Disk 1. Attach the report disk
             # only after Setup has partitioned the system disk and powered off.
             devices = [] if phase == "install" else ["-e", f"ARGUMENTS={USB}"]
@@ -184,14 +140,64 @@ def run_arm(
                 # A failed verification can be retried from this installed disk.
                 rollback.pop_all()
                 continue
-            report = json.loads(shell("mtype -i /qa/report.img ::result.json"))
-            if (
-                report.get("run") != run_id
-                or report.get("arch") != "ARM64"
-                or "error" in report
-            ):
-                raise ValueError("invalid Windows ARM guest result")
-            on_report(phase, report)
+            on_report(phase, _read_report(shell, run_id))
+
+
+def _prepare_report_disk(shell, run_id, label, filenames):
+    # Preserve the system disk on reboot, but never reuse a result from a prior boot.
+    shell(
+        'mformat -F -v "$2" -i /qa/report.img ::;'
+        ' echo "$1" >/qa/run.id; mcopy -i /qa/report.img /qa/run.id ::run.id',
+        run_id,
+        label,
+    )
+    for name in filenames:
+        shell('mcopy -i /qa/report.img "/qa/$1" "::$1"', name)
+
+
+def _read_report(shell, run_id):
+    report = json.loads(shell("mtype -i /qa/report.img ::result.json"))
+    if (
+        report.get("run") != run_id
+        or report.get("arch") != "ARM64"
+        or "error" in report
+    ):
+        raise ValueError("invalid Windows ARM guest result")
+    return report
+
+
+def _boot_command(vm, mounts, arch):
+    kvm = ["--device", "/dev/kvm"] if arch in {"arm64", "aarch64"} else ["-e", "KVM=N"]
+    return [
+        "run",
+        "-d",
+        "--name",
+        vm,
+        "--network",
+        "none",
+        *mounts,
+        *kvm,
+        "-e",
+        "VERSION=11e",
+        "-e",
+        "NETWORK=N",
+        "-e",
+        "WEB=N",
+        "-e",
+        "SHUTDOWN=N",
+        "-e",
+        "RAM_SIZE=3456M",
+        "-e",
+        "RAM_MINIMUM=3456M",
+        "-e",
+        "CPU_CORES=3",
+        "-e",
+        "DISK_SIZE=64G",
+        "-e",
+        "DISK_FMT=qcow2",
+        "-e",
+        "ALLOCATE=N",
+    ]
 
 
 def press_installer_key(cli, vm, timeout):

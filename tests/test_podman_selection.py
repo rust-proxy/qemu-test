@@ -2,6 +2,7 @@ import json
 import subprocess
 
 import pytest
+
 from qemu_test.podman_cli import podman_command, preferred_machine
 
 

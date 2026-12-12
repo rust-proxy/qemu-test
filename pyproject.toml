@@ -11,6 +11,15 @@ description = "Podman and QEMU guest test helpers"
 [project.scripts]
 qemu-test = "qemu_test.cli:main"
 
+[dependency-groups]
+dev = ["pytest==9.2.0", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["guest(target): requires an explicitly selected QEMU guest"]
+
 [tool.setuptools.packages.find]
-include = ["qemu_test"]
-namespaces = false
+include = ["qemu_test", "qemu_test.scripts"]
+
+[tool.setuptools.package-data]
+"qemu_test.scripts" = ["*.sh"]

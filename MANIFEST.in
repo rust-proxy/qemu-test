@@ -1,0 +1,2 @@
+include README.zh_CN.md conftest.py uv.lock
+recursive-include guest *.py *.sh *.bat *.ps1

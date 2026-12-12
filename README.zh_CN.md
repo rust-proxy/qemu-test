@@ -11,6 +11,32 @@ uv venv --python 3.12
 uv pip install git+https://github.com/rust-proxy/qemu-test.git
 ```
 
+## 仓库检查
+
+在仓库根目录运行以下命令。pytest 默认只运行 [tests/](tests/) 下的主机单元测试，无需配置来宾。
+
+```sh
+uv run --locked pytest -q
+uv run --locked ruff check
+uv run --locked ruff format --check
+```
+
+仅在维护者要求且已[准备好来宾](#从零初始化来宾)后，选择一条命令运行[来宾测试](guest/test_smoke.py)。加上 `--collect-only` 可以只列出用例，不连接来宾。
+
+```sh
+uv run --locked pytest guest -s --target windows-x64
+uv run --locked pytest guest -s --target macos-x64
+uv run --locked pytest guest -s --target windows-arm --volume qa-arm-base
+```
+
+两个 x64 目标默认使用[同名配置](#来宾配置与统一入口)，可用 `--profile` 更换。两者均写入 `result.json` 和 `session.json`。
+
+- **Windows x64** 在私有差分盘上读取 QGA 版本、执行 `ver` 并确认关机。报告默认写入 `share/runs`。
+- **macOS x64** 通过 SSH 以普通用户身份运行 [smoke.sh](guest/smoke.sh)，默认保持来宾运行。加上 `--shutdown` 需要配置容器，测试会检查容器退出码为 0。
+- **Windows ARM64** 使用下文创建的 QATEST 基线卷的私有副本，核对运行标识和架构，并将报告写入 `result.json`。
+
+macOS 和 ARM64 默认将报告写入 `runs/`。所有目标均可通过 `--results` 指定目录，Windows x64 要求该目录位于 `share` 内。
+
 ## 从零初始化来宾
 
 已有来宾可以直接跳到[来宾配置与统一入口](#来宾配置与统一入口)。首次安装按目标平台选一条路径。控制端运行 Python 3.11+ 和测试代码；引擎运行 Podman 和 QEMU。两者可以在同一台 Linux 主机上。
@@ -85,17 +111,7 @@ podman run --rm -v qa-win-install:/storage:ro -v /srv/qa/images:/out:z \
   'test ! -e /out/base.qcow2 && cp --sparse=always /storage/data.qcow2 /out/base.qcow2'
 ```
 
-4. 按下文 TOML 登记 `windows-x64`，`base = "images/base.qcow2"`。Linux 本机示例的 `share = "/srv/qa"`；上述 Windows 控制端要填 `share = "C:/qa"`、`engine_share = "/srv/qa"` 和 `machine = "qa-engine"`。引擎缓存应放在支持 POSIX 文件锁的本地文件系统上。在控制端执行以下 Python，能读到 QGA 版本和 Windows 版本就验证了差分盘、串口和命令执行；退出上下文后检查打印目录中的 `session.json`。
-
-```python
-from qemu_test import open_guest
-
-with open_guest("windows-x64") as guest:
-    print(guest.work, guest.info()["version"])
-    result = guest.execute(r"C:\Windows\System32\cmd.exe", "/c", "ver")
-    print(result["out"])
-    assert result["exitcode"] == 0, result
-```
+4. 按下文 TOML 登记 `windows-x64`，`base = "images/base.qcow2"`。Linux 本机示例的 `share = "/srv/qa"`；上述 Windows 控制端要填 `share = "C:/qa"`、`engine_share = "/srv/qa"` 和 `machine = "qa-engine"`。引擎缓存应放在支持 POSIX 文件锁的本地文件系统上。按[仓库检查](#仓库检查)中的 Windows x64 命令验证来宾。
 
 ### macOS x64：从恢复环境安装并开启 SSH
 
@@ -132,86 +148,19 @@ ssh -o BatchMode=yes qa-mac true
 ```
 
 4. 将下文 `macos-x64` 示例中的 `container` 和 `shutdown_command` 启用；远程管理容器时，`connection` 填控制端能访问的 Podman 连接名。来宾内通过 `sudo visudo` 给实际测试账户授权 `qa ALL=(root) NOPASSWD: /sbin/shutdown -h now`。这条规则只用于关机，普通冒烟程序以测试账户运行。
-5. 在控制端保存以下两行为 `smoke.sh`（使用 LF 换行），然后执行验证命令。已关机的容器可先用 `qemu-test start macos-x64` 启动。
-
-```sh
-#!/bin/sh
-uname -sm
-```
-
-```sh
-qemu-test run --shutdown --results ./runs macos-x64 ./smoke.sh
-```
-
-输出应包含 `Darwin x86_64`。检查本次输出目录，`result.json` 中程序的 `exitcode` 应为 0；`session.json` 中的 `container_exitcode` 也应为 0。`qemu-test list` 只列出配置，不能代替这次实跑。
+5. 已关机的容器可先用 `qemu-test start macos-x64` 启动。按[仓库检查](#仓库检查)中的 macOS x64 命令验证来宾，需同时验证关机时加上 `--shutdown`。
 
 ### Windows ARM64：安装并验证可复制的基线卷
 
 人工安装可以按 [dockur/windows-arm](https://github.com/dockur/windows-arm) 启动全新的 `/storage` 卷，选 `VERSION=11`，在 8006 控制台等待 Windows 桌面。要制作本库可重复测试的基线，使用 [`run_arm`](qemu_test/windows_arm.py) 的 ISO/OEM 安装流程。它会创建命名卷、在安装后重新开机验证，再从私有副本运行测试。ARM64 走 Python API，`qemu-test run` 的 `windows-overlay` profile 用于 x64。
 
-准备 Windows 11 Enterprise Evaluation **ARM64** ISO，放在运行 Python 的控制端，并选一个尚未存在的卷名。安装阶段使用 `VERSION=11e`，脚本将 ISO 上传到引擎；首次安装断网运行，由 OEM 启动任务向 FAT 报告盘回传结果。已有配套 OEM 的项目可直接使用项目入口。以下是只验证启动与架构的通用示例。
+在控制端准备 Windows 11 ARM64 Enterprise Evaluation ISO 并选择一个新卷名。[安装脚本](guest/windows_arm.py) 使用 [OEM 文件](guest/windows-arm/) 离线安装，然后重启验证。修改 OEM 文件后需新建基线。
 
-<details>
-<summary>最小 OEM 文件和安装、复验命令</summary>
-
-在当前目录准备 `oem/install.bat` 和 `oem/boot-task.ps1`。安装器将它们复制到来宾的 `C:\OEM`。首次安装结束时注册开机任务并关机，此时报告盘尚未连接。
-
-```bat
-@echo off
-schtasks /Create /TN QATestRunner /SC ONSTART /RU SYSTEM /F /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\OEM\boot-task.ps1" || exit /b 1
-shutdown.exe /s /t 0
+```sh
+uv run --locked python guest/windows_arm.py --iso ./windows-arm64.iso --volume qa-arm-base
 ```
 
-在 `boot-task.ps1` 中等待卷标 `QATEST` 出现，从 `run.id` 读取本次运行标识，写完结果再关机：
-
-```powershell
-$ErrorActionPreference = 'Stop'
-try {
-    foreach ($attempt in 1..60) {
-        $vol = Get-Volume -FileSystemLabel QATEST -ErrorAction SilentlyContinue
-        if ($vol.DriveLetter) { break }
-        Start-Sleep -Seconds 2
-    }
-    if (!$vol.DriveLetter) { throw 'Missing QATEST report disk' }
-    $root = "$($vol.DriveLetter):\"
-    $run = (Get-Content -LiteralPath (Join-Path $root 'run.id') -Raw).Trim()
-    $report = @{run=$run; arch=$env:PROCESSOR_ARCHITECTURE} | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText((Join-Path $root 'result.json'), $report)
-} finally {
-    shutdown.exe /s /t 0
-}
-```
-
-把下列脚本保存为 `arm_smoke.py`，从包含 `oem/` 的目录执行 `python arm_smoke.py path/to/windows-arm64-eval.iso`。首次运行创建基线并验证，然后测试私有副本。以后执行 `python arm_smoke.py` 可单独复验。按需要调整每阶段的超时，尤其是跨架构软件模拟时。
-
-```python
-import argparse
-from pathlib import Path
-
-from qemu_test.evidence import result_report
-from qemu_test.windows_arm import run_arm
-
-parser = argparse.ArgumentParser()
-parser.add_argument("iso", type=Path, nargs="?")
-iso = parser.parse_args().iso
-
-def check(phase, report):
-    print(phase, report["arch"], report["run"])
-
-for image in ([iso, None] if iso else [None]):
-    target = "arm-install" if image else "arm-smoke"
-    with result_report(target, Path("runs")) as evidence:
-        run_arm(
-            connection=None, volume="qa-arm-base", iso=image,
-            oem={p.name: p for p in (Path("oem/install.bat"), Path("oem/boot-task.ps1"))},
-            files={}, reboots={}, label="QATEST", timeout=7200,
-            evidence=evidence, on_report=check,
-        )
-```
-
-`verify` 和 `test` 均应输出 `ARM64`。库会检查来宾正常退出、报告中的运行标识与本次匹配，以及来宾架构。每次调用的 `runs` 子目录会保存验证结果和对应阶段的容器日志。
-
-</details>
+安装与测试均可通过 `--connection` 选择 Podman 连接。安装后按[仓库检查](#仓库检查)中的 ARM64 命令单独测试私有副本。使用自定义 OEM 的项目应使用各自的基线。
 
 ## 来宾配置与统一入口
 

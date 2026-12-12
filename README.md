@@ -11,6 +11,32 @@ uv venv --python 3.12
 uv pip install git+https://github.com/rust-proxy/qemu-test.git
 ```
 
+## Repository checks
+
+Run these commands from the repository root. By default pytest runs only the host unit tests in [tests/](tests/). No guest configuration is required.
+
+```sh
+uv run --locked pytest -q
+uv run --locked ruff check
+uv run --locked ruff format --check
+```
+
+When a maintainer requests a [guest test](guest/test_smoke.py), [prepare the guest](#initializing-guests-from-scratch) and select one command below. Add `--collect-only` to list cases without connecting to a guest.
+
+```sh
+uv run --locked pytest guest -s --target windows-x64
+uv run --locked pytest guest -s --target macos-x64
+uv run --locked pytest guest -s --target windows-arm --volume qa-arm-base
+```
+
+Both x64 targets use a [profile](#guest-profiles-and-commands) matching the target name by default. Use `--profile` to select another one. Both write `result.json` and `session.json`.
+
+- **Windows x64** boots a private overlay, reads the QGA version, runs `ver`, and confirms shutdown. Reports default to `share/runs`.
+- **macOS x64** runs [smoke.sh](guest/smoke.sh) over SSH as a regular user and leaves the guest running by default. Adding `--shutdown` requires a configured container and checks that it exits with code 0.
+- **Windows ARM64** boots a private copy of the QATEST baseline created below, checks the run ID and architecture, and saves the report in `result.json`.
+
+macOS and ARM64 default to `runs/`. Use `--results` to change the report directory for any target. Windows x64 requires a path inside `share`.
+
 ## Initializing guests from scratch
 
 If you already have a guest ready, jump directly to [Guest profiles and commands](#guest-profiles-and-commands). For a first-time setup, pick a path for your target platform. The controller runs Python 3.11+ and the test code; the engine runs Podman and QEMU. Both can run on the same Linux host.
@@ -85,17 +111,7 @@ podman run --rm -v qa-win-install:/storage:ro -v /srv/qa/images:/out:z \
   'test ! -e /out/base.qcow2 && cp --sparse=always /storage/data.qcow2 /out/base.qcow2'
 ```
 
-4. Register `windows-x64` using the TOML below with `base = "images/base.qcow2"`. The local Linux example uses `share = "/srv/qa"`; for the Windows controller above, set `share = "C:/qa"`, `engine_share = "/srv/qa"`, and `machine = "qa-engine"`. The engine cache should reside on a local filesystem that supports POSIX file locks. Run the Python snippet below on the controller; reading the QGA version and Windows version verifies the overlay disk, serial channel, and command execution. After exiting the context, inspect `session.json` in the printed directory.
-
-```python
-from qemu_test import open_guest
-
-with open_guest("windows-x64") as guest:
-    print(guest.work, guest.info()["version"])
-    result = guest.execute(r"C:\Windows\System32\cmd.exe", "/c", "ver")
-    print(result["out"])
-    assert result["exitcode"] == 0, result
-```
+4. Register `windows-x64` using the TOML below with `base = "images/base.qcow2"`. The local Linux example uses `share = "/srv/qa"`; for the Windows controller above, set `share = "C:/qa"`, `engine_share = "/srv/qa"`, and `machine = "qa-engine"`. The engine cache should reside on a local filesystem that supports POSIX file locks. Verify the guest with the Windows x64 command under [Repository checks](#repository-checks).
 
 ### macOS x64: installing from Recovery and enabling SSH
 
@@ -132,86 +148,19 @@ ssh -o BatchMode=yes qa-mac true
 ```
 
 4. Uncomment `container` and `shutdown_command` in the `macos-x64` example below; when managing the container remotely, set `connection` to a Podman connection name reachable from the controller. Inside the guest, run `sudo visudo` to grant the actual test account `qa ALL=(root) NOPASSWD: /sbin/shutdown -h now`. This rule is only for shutting down the guest; regular smoke binaries run as the test account.
-5. Save the two lines below as `smoke.sh` (with LF line endings) on the controller, then run the verification command. If the container is stopped, start it first with `qemu-test start macos-x64`.
-
-```sh
-#!/bin/sh
-uname -sm
-```
-
-```sh
-qemu-test run --shutdown --results ./runs macos-x64 ./smoke.sh
-```
-
-The output should include `Darwin x86_64`. Inspect the run output directory: the program's `exitcode` in `result.json` should be 0, and `container_exitcode` in `session.json` should also be 0. `qemu-test list` only lists configured profiles and does not substitute for this live run.
+5. If the container is stopped, start it with `qemu-test start macos-x64`. Use the macOS x64 command under [Repository checks](#repository-checks) and add `--shutdown` to verify shutdown too.
 
 ### Windows ARM64: installing and verifying a cloneable base volume
 
 For a manual installation, follow [dockur/windows-arm](https://github.com/dockur/windows-arm) with a fresh `/storage` volume, select `VERSION=11`, and wait for the Windows desktop on the port 8006 console. To build a repeatable test base image for this library, use the ISO/OEM installation workflow in [`run_arm`](qemu_test/windows_arm.py). It creates a named volume, reboots after installation to verify it, and then runs tests from a private copy. ARM64 uses the Python API; the `windows-overlay` profile in `qemu-test run` is for x64.
 
-Prepare a Windows 11 Enterprise Evaluation **ARM64** ISO on the controller running Python, and choose a volume name that does not exist yet. Installation uses `VERSION=11e` and the script uploads the ISO to the engine; the initial installation runs offline, and the OEM startup task writes results back to the FAT report disk. Projects that already provide matching OEM files can use their own project entry point directly. Below is a generic example that only verifies booting and architecture.
+On the controller, provide a Windows 11 ARM64 Enterprise Evaluation ISO and a new volume name. The [installer](guest/windows_arm.py) uses the [OEM files](guest/windows-arm/) for offline setup and reboots to verify the installation. Create a new baseline after changing those files.
 
-<details>
-<summary>Minimal OEM files and install/re-verification commands</summary>
-
-Prepare `oem/install.bat` and `oem/boot-task.ps1` in the current directory. The installer copies them to `C:\OEM` inside the guest. At the end of initial installation, the startup task is registered and the guest shuts down; the report disk is not attached yet at this stage.
-
-```bat
-@echo off
-schtasks /Create /TN QATestRunner /SC ONSTART /RU SYSTEM /F /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\OEM\boot-task.ps1" || exit /b 1
-shutdown.exe /s /t 0
+```sh
+uv run --locked python guest/windows_arm.py --iso ./windows-arm64.iso --volume qa-arm-base
 ```
 
-In `boot-task.ps1`, wait for the volume labeled `QATEST` to appear, read the run identifier from `run.id`, write the result, and shut down:
-
-```powershell
-$ErrorActionPreference = 'Stop'
-try {
-    foreach ($attempt in 1..60) {
-        $vol = Get-Volume -FileSystemLabel QATEST -ErrorAction SilentlyContinue
-        if ($vol.DriveLetter) { break }
-        Start-Sleep -Seconds 2
-    }
-    if (!$vol.DriveLetter) { throw 'Missing QATEST report disk' }
-    $root = "$($vol.DriveLetter):\"
-    $run = (Get-Content -LiteralPath (Join-Path $root 'run.id') -Raw).Trim()
-    $report = @{run=$run; arch=$env:PROCESSOR_ARCHITECTURE} | ConvertTo-Json -Compress
-    [IO.File]::WriteAllText((Join-Path $root 'result.json'), $report)
-} finally {
-    shutdown.exe /s /t 0
-}
-```
-
-Save the script below as `arm_smoke.py` and run `python arm_smoke.py path/to/windows-arm64-eval.iso` from the directory containing `oem/`. The first run creates and verifies the base volume, then tests a private copy. Run `python arm_smoke.py` again to test a fresh copy of the existing base volume. Adjust per-phase timeouts as needed, especially under cross-architecture software emulation.
-
-```python
-import argparse
-from pathlib import Path
-
-from qemu_test.evidence import result_report
-from qemu_test.windows_arm import run_arm
-
-parser = argparse.ArgumentParser()
-parser.add_argument("iso", type=Path, nargs="?")
-iso = parser.parse_args().iso
-
-def check(phase, report):
-    print(phase, report["arch"], report["run"])
-
-for image in ([iso, None] if iso else [None]):
-    target = "arm-install" if image else "arm-smoke"
-    with result_report(target, Path("runs")) as evidence:
-        run_arm(
-            connection=None, volume="qa-arm-base", iso=image,
-            oem={p.name: p for p in (Path("oem/install.bat"), Path("oem/boot-task.ps1"))},
-            files={}, reboots={}, label="QATEST", timeout=7200,
-            evidence=evidence, on_report=check,
-        )
-```
-
-Both `verify` and `test` should output `ARM64`. The library checks that the guest exits cleanly, that the run identifier in the report matches the current run, and that the guest architecture matches. The `runs` subdirectory for each invocation saves verification results and the container logs for each phase.
-
-</details>
+Both installation and testing accept `--connection` to select a Podman connection. Test a private copy separately with the ARM64 command under [Repository checks](#repository-checks). Projects with custom OEM files should use their own baselines.
 
 <a name="来宾配置与统一入口"></a>
 
