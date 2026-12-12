@@ -8,7 +8,8 @@ import time
 
 
 class GuestAgent:
-    def wait_agent(self, timeout=150):
+    # Nested KVM can take several minutes to reach the Windows service manager.
+    def wait_agent(self, timeout=360):
         deadline = time.monotonic() + timeout
         last_error = None
         while time.monotonic() < deadline:
